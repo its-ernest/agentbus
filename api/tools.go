@@ -145,12 +145,26 @@ func inputSchema(doc map[string]any, tr toolRoute) (map[string]any, error) {
 	required := append([]string(nil), t.required...)
 	params, _ := op["parameters"].([]any)
 	for _, p := range params {
-		pm, _ := p.(map[string]any)
-		in, name := pm["in"], pm["name"].(string)
+		pm, ok := p.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("api: tool %s: parameter is not an object", t.name)
+		}
+		in, ok := pm["in"].(string)
+		if !ok {
+			return nil, fmt.Errorf("api: tool %s: parameter is missing 'in'", t.name)
+		}
+		name, ok := pm["name"].(string)
+		if !ok {
+			return nil, fmt.Errorf("api: tool %s: parameter is missing 'name'", t.name)
+		}
 		if in == "header" {
 			continue
 		}
-		s := copyMap(pm["schema"].(map[string]any))
+		schema, ok := pm["schema"].(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("api: tool %s: parameter %s is missing 'schema'", t.name, name)
+		}
+		s := copyMap(schema)
 		s["description"] = pm["description"]
 		if in == "path" {
 			if name != "id" {
