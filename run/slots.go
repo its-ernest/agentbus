@@ -48,24 +48,39 @@ func (rs *runs) take(session string) (int, string) {
 func (rs *runs) start(cmd *exec.Cmd, startCmd func() error, session, turn string, joined func(pid int)) (int, string, *liveTurn) {
 	// The session slot was already taken by take() before start runs, so no
 	// other turn can start in this session while the child launches. Only the
-	// stopping check needs the lock here; startCmd() (fork/exec of the agent
-	// binary) runs outside rs.mu so one slow launch does not serialize every
-	// session's starts and stops.
+	// stopping check and WaitGroup accounting need the lock here;
+	// startCmd() (fork/exec of the agent binary) runs outside rs.mu so one
+	// slow launch does not serialize every session's starts and stops.
 	rs.mu.Lock()
-	stopping := rs.stopping
-	rs.mu.Unlock()
-	if stopping {
+	if rs.stopping {
+		rs.mu.Unlock()
 		return http.StatusServiceUnavailable, "the service is stopping", nil
 	}
+	rs.wg.Add(1) // account for this in-flight startup so StopAll cannot return before it lands
+	rs.mu.Unlock()
+
 	if err := startCmd(); err != nil {
+		rs.mu.Lock()
+		rs.wg.Done() // balance the Add above for a failed launch
+		rs.mu.Unlock()
 		var ne *netjail.Error
 		if errors.As(err, &ne) {
 			return http.StatusInternalServerError, ne.Error(), nil
 		}
 		return http.StatusInternalServerError, "the agent could not be started", nil
 	}
+
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
+	if rs.stopping {
+		// Shutdown began while we were launching. The child is running but
+		// not yet tracked, so StopAll never saw it. Terminate it and balance
+		// the Add above: release() will never be called for this process.
+		rs.wg.Done()
+		_ = cmd.Process.Kill()
+		return http.StatusServiceUnavailable, "the service is stopping", nil
+	}
+
 	if rs.live == nil {
 		rs.live = map[*exec.Cmd]*liveTurn{}
 		rs.byTurn = map[string]*liveTurn{}
@@ -73,7 +88,6 @@ func (rs *runs) start(cmd *exec.Cmd, startCmd func() error, session, turn string
 	lt := &liveTurn{session: session, turn: turn, tree: newProcTree(cmd.Process.Pid, joined), done: make(chan struct{})}
 	rs.live[cmd] = lt
 	rs.byTurn[turn] = lt
-	rs.wg.Add(1)
 	return 0, "", lt
 }
 
