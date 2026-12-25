@@ -60,9 +60,7 @@ func (rs *runs) start(cmd *exec.Cmd, startCmd func() error, session, turn string
 	rs.mu.Unlock()
 
 	if err := startCmd(); err != nil {
-		rs.mu.Lock()
 		rs.wg.Done() // balance the Add above for a failed launch
-		rs.mu.Unlock()
 		var ne *netjail.Error
 		if errors.As(err, &ne) {
 			return http.StatusInternalServerError, ne.Error(), nil
@@ -70,21 +68,17 @@ func (rs *runs) start(cmd *exec.Cmd, startCmd func() error, session, turn string
 		return http.StatusInternalServerError, "the agent could not be started", nil
 	}
 
+	tree := newProcTree(cmd.Process.Pid, joined)
+
 	rs.mu.Lock()
-	stopping := rs.stopping
-	rs.mu.Unlock()
-	if stopping {
+	if rs.stopping {
+		rs.mu.Unlock()
+
 		// Shutdown began while we were launching. The child is running but
 		// not yet tracked, so StopAll's signal() never saw it. Kill its whole
-		// process tree (consistent with run/proctree.go signal), then balance
-		// the Add above: release() will never be called for this process.
-		// Kill before Done so StopAll's wg.Wait() cannot return before the
-		// tree is terminated.
-		tree := newProcTree(cmd.Process.Pid, nil)
+		// process tree before balancing the startup's WaitGroup count.
 		tree.signal(syscall.SIGKILL)
-		rs.mu.Lock()
 		rs.wg.Done()
-		rs.mu.Unlock()
 		return http.StatusServiceUnavailable, "the service is stopping", nil
 	}
 
@@ -92,9 +86,17 @@ func (rs *runs) start(cmd *exec.Cmd, startCmd func() error, session, turn string
 		rs.live = map[*exec.Cmd]*liveTurn{}
 		rs.byTurn = map[string]*liveTurn{}
 	}
-	lt := &liveTurn{session: session, turn: turn, tree: newProcTree(cmd.Process.Pid, joined), done: make(chan struct{})}
+
+	lt := &liveTurn{
+		session: session,
+		turn:    turn,
+		tree:    tree,
+		done:    make(chan struct{}),
+	}
 	rs.live[cmd] = lt
 	rs.byTurn[turn] = lt
+	rs.mu.Unlock()
+
 	return 0, "", lt
 }
 
