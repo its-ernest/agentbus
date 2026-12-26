@@ -401,6 +401,11 @@ func addColumns(db *sql.DB) error {
 		{"ons", "limits", "TEXT"},
 		{"jobs", "tree", "TEXT"},
 		{"jobs", "not_before", "INTEGER"},
+		// 0.7.x: a job's lane, set at runtime to correct a delegatedJob
+		// misclassification. NULL means use the SQL classification; 1 forces
+		// delegated, 0 forces not-delegated. There is no second copy: this is
+		// the override the queue otherwise lacks.
+		{"jobs", "delegated", "INTEGER"},
 		{"ons", "action", "TEXT"},
 		{"ons", "cursor", "INTEGER"},
 		{"ons", "filter", "TEXT"},

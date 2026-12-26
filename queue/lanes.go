@@ -66,9 +66,10 @@ func (l Lane) Known() bool {
 // Every reader uses it: Take, the lane order, TurnsAhead, the waiting counts,
 // GET /api/v0/runners and Queue.JobDelegated. There is no second copy.
 func delegatedJob(a string) string {
-	return `(` + delegatedOwn(a) + ` OR (` + a + `.kind = 'turn' AND json_extract(` + a + `.links, '$.retry') IS NOT NULL
+	inner := `(` + delegatedOwn(a) + ` OR (` + a + `.kind = 'turn' AND json_extract(` + a + `.links, '$.retry') IS NOT NULL
 		AND EXISTS (SELECT 1 FROM jobs rf WHERE rf.team = ` + a + `.team AND rf.turn = json_extract(` + a + `.links, '$.retry.first')
 			AND ` + delegatedOwn("rf") + `)))`
+	return `(CASE WHEN ` + a + `.delegated IS NOT NULL THEN ` + a + `.delegated = 1 ELSE ` + inner + ` END)`
 }
 
 // delegatedOwn is delegatedJob without its one inherited case: a turn that
@@ -89,6 +90,25 @@ func (q *Queue) JobDelegated(team, id string) (bool, error) {
 		return false, ErrNotFound
 	}
 	return d, err
+}
+
+// SetDelegated overrides a job's delegated classification at runtime, so a
+// misclassified turn can be corrected without waiting for the SQL logic to
+// change. delegated true forces the delegated lane, false forces the person's
+// lane; the change takes effect on the next take and in DelegatedCount.
+func (q *Queue) SetDelegated(team, id string, delegated bool) error {
+	v := 0
+	if delegated {
+		v = 1
+	}
+	res, err := q.db.Exec(`UPDATE jobs SET delegated = ? WHERE team = ? AND id = ? AND kind = 'turn'`, v, team, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // laneFilter is Take's filter of the jobs of lane l, and how many places the
