@@ -2017,8 +2017,17 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, budget 
 		if notBefore != nil {
 			nb = nanos(*notBefore)
 		}
-		if _, err := tx.Exec(`INSERT INTO jobs(id, team, kind, state, idem_key, request_hash, spec, links, turn, session, created, updated, tree, not_before, owner)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, job.ID, team, kind, Queued, k, hash, string(sb), string(lb), turn, sess, now, now, tr, nb, string(q.owner)); err != nil {
+		// A turn's lane is known when it is made: an agent-asked turn names the
+		// asking turn (links.chain.by), so it is delegated. A person-initiated
+		// turn, and any turn whose delegation comes from result_of or retry,
+		// is left NULL so the existing SQL rule decides it. Other job kinds are
+		// never classified here.
+		var delegated any
+		if kind == KindTurn && links.Chain != nil && links.Chain.By != "" {
+			delegated = 1
+		}
+		if _, err := tx.Exec(`INSERT INTO jobs(id, team, kind, state, idem_key, request_hash, spec, links, turn, session, created, updated, tree, not_before, delegated, owner)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, job.ID, team, kind, Queued, k, hash, string(sb), string(lb), turn, sess, now, now, tr, nb, delegated, string(q.owner)); err != nil {
 			return fmt.Errorf("queue: write job: %w", err)
 		}
 		// A turn made after the check it waits for ended is settled now
